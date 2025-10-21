@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Dict, Union
 
 from PyQt5 import QtWidgets, QtGui, QtCore, QtNetwork
-from pkg_resources import parse_version
+from packaging.version import parse as parse_version
 
 from zonda import __acercade__
 from zonda.widgets.custom import (

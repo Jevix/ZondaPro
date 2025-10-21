@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from collections import abc
+from pathlib import Path
 from typing import Union, TYPE_CHECKING, Dict, Optional
 
 import pypandoc
@@ -66,6 +67,7 @@ class QFileSystemLoader(BaseLoader):
         return sorted(found)
 
 
+# Carga de plantillas desde recursos Qt (:/plantillas/)
 qloader = QFileSystemLoader(":/plantillas/")
 env = Environment(loader=qloader)
 env.globals.update(zip=zip, all=all, enums=enums)
@@ -73,82 +75,103 @@ env.filters["convertir_unidad"] = convertir_unidad
 
 
 def render_plantilla(plantilla: str, **kwargs) -> str:
-    """Renderiza una plantilla a string.
-
-    Args:
-        plantilla: La plantilla a renderizar.
-        **kwargs: Los argumentos que se le pasa a la plantilla.
-
-    Returns: La plantilla renderizada en string.
-
-    """
+    """Renderiza una plantilla a string."""
     plantilla_ = env.get_template(plantilla)
     return plantilla_.render(**kwargs)
 
 
 class Reporte:
-    """Reporte
-
-    Renderiza una plantilla a Markdown y se utiliza para diferentes conversiones de formatos.
+    """
+    Renderiza una plantilla a Markdown y permite exportar a HTML / PDF / DOCX / ODT / MD.
     """
 
     def __init__(
         self,
         plantilla: str,
-        estructura: Union[Edificio, Cartel, CubiertaAislada],
-        unidades: Dict[str, Unidad],
+        estructura: Union["Edificio", "Cartel", "CubiertaAislada"],
+        unidades: Dict[str, "Unidad"],
     ) -> None:
         """
-
         Args:
-            plantilla: La plantilla a utilizar.
-            estructura: La estructura de donde se renderizan los resultados.
-            unidades: Las unidades en la que se muestran los resultados
+            plantilla: La plantilla a utilizar (ruta dentro de :/plantillas/).
+            estructura: La estructura desde la cual se renderizan los resultados.
+            unidades: Unidades a usar en la plantilla.
         """
+        self._plantilla = plantilla
+        self._estructura = estructura
+        self._unidades = unidades
+
+        # Render inicial a Markdown (queda cacheado en self._texto_md)
         self._texto_md = render_plantilla(
             plantilla, estructura=estructura, unidades=unidades
         )
 
+    def _render_markdown(self) -> str:
+        """Devuelve el Markdown ya renderizado."""
+        return self._texto_md
+
     def exportar(
         self,
-        formato: str,
+        formato: str,                 # "html" | "pdf" | "docx" | "odt" | "md"
         nombre_archivo: Optional[str] = None,
-        css: str = "",
-        referencia_doc: str = "",
-        papel: Optional[Dict[str, Union[str, float]]] = None,
-    ) -> str:
-        """
+        css: Optional[str] = None,
+        referencia_doc: Optional[str] = None,
+        papel: Optional[dict] = None,  # {"left":mm,"top":mm,"right":mm,"bottom":mm,"paperwidth":mm,"paperheight":mm}
+    ):
+        md = self._render_markdown()
+        formato = formato.lower()
 
-        Args:
-            formato: El formato a exportar.
-            nombre_archivo: El nombre del archivo a exportar
-            css: El archivo de estilo para el html.
-            referencia_doc: El archivo de referencia para .docx o .odt
-            papel: Parámetros de configuración del papel.
+        # HTML: podés devolver string (lo usás para la vista previa del QWebEngineView)
+        if formato == "html":
+            extra_args = []
+            if css:
+                extra_args += ["-c", css]
+            html = pypandoc.convert_text(md, to="html", format="md", extra_args=extra_args)
+            return html
 
-        Returns:
+        # Para los demás formatos SIEMPRE hay que escribir un archivo
+        if not nombre_archivo:
+            raise RuntimeError(
+                "Debe proporcionar 'nombre_archivo' para exportar a formatos no-HTML."
+            )
 
-        """
-        css = css or QFile(":/css/github-pandoc.css")
-        extra_args = ["-s"]
-        if formato in ("docx", "odt") and referencia_doc:
-            extra_args.append(f"--reference-doc={referencia_doc}")
-        elif formato == "html":
-            if isinstance(css, QFile):
-                if css.open(QIODevice.ReadOnly):
-                    ruta_css = guardar_archivo_temporal(
-                        css.readAll().data().decode("utf-8"), ".css"
-                    )
-            else:
-                ruta_css = css
-            extra_args.append(f"--include-in-header={ruta_css}")
-        elif formato == "pdf" and papel is not None:
-            for propiedad, valor in papel.items():
-                extra_args.append(f"--variable=geometry:{propiedad}={valor}mm")
-        return pypandoc.convert_text(
-            self._texto_md,
-            formato,
-            "md",
-            outputfile=nombre_archivo,
+        destino = Path(nombre_archivo)
+        ext_map = {"pdf": ".pdf", "docx": ".docx", "odt": ".odt", "md": ".md"}
+        sufijo = ext_map.get(formato, f".{formato}")
+        if destino.suffix.lower() != sufijo:
+            destino = destino.with_suffix(sufijo)
+
+        # MD plano: escribir y listo
+        if formato == "md":
+            destino.write_text(md, encoding="utf-8")
+            return str(destino)
+
+        extra_args = []
+
+        # Estilos de referencia para Word/LibreOffice
+        if referencia_doc and formato in ("docx", "odt"):
+            extra_args += [f"--reference-doc={referencia_doc}"]
+
+        # PDF vía LaTeX (xelatex); márgenes/tamaño con geometry si se proporciona
+        if formato == "pdf":
+            extra_args += ["--pdf-engine=xelatex"]
+            if papel:
+                geom_parts = []
+                for k in ("left", "right", "top", "bottom"):
+                    if k in papel:
+                        geom_parts.append(f"{k}={papel[k]}mm")
+                if "paperwidth" in papel and "paperheight" in papel:
+                    geom_parts.append(f"paperwidth={papel['paperwidth']}mm")
+                    geom_parts.append(f"paperheight={papel['paperheight']}mm")
+                if geom_parts:
+                    extra_args += ["-V", f"geometry:{','.join(geom_parts)}"]
+
+        # DOCX/ODT/PDF: convertir desde el Markdown a archivo
+        pypandoc.convert_text(
+            md,
+            to=formato,
+            format="md",
+            outputfile=str(destino),   # requerido para PDF
             extra_args=extra_args,
         )
+        return str(destino)
